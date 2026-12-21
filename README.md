@@ -12,7 +12,7 @@ This BOF chains five under-documented behaviors in the Windows KTM subsystem to 
 
 3. `NtCreateTransaction` with a caller-chosen UOW GUID stores the GUID at `KTRANSACTION+0xb0`. This GUID is the rendezvous key for cross-process retrieval.
 
-4. `NtSetInformationTransaction(TransactionPropertiesInformation, class=1)` writes payload into the Description field stored in kernel pool via `TmpSetTransactionProperties`. For capacity scaling, N transactions are created with 128 bytes each, indexed by UOW GUID suffix. Total capacity: 16 KB across 128 chunks.
+4. `NtSetInformationTransaction(TransactionPropertiesInformation, class=1)` writes payload into the Description field stored in kernel pool via `TmpSetTransactionProperties`. For capacity scaling, N transactions are created with 64 bytes each, indexed by UOW GUID suffix. Total capacity: 16 KB across 256 chunks.
 
 5. Cross-process retrieval: `NtOpenTransaction` with `TmHandle=NULL` searches all transaction managers globally by UOW GUID. Two unrelated processes rendezvous via a 16-byte GUID without handle inheritance, named objects, or any traditional IPC mechanism. The receiver calls `NtQueryInformationTransaction(TransactionPropertiesInformation)` to extract the Description. `NtRollbackTransaction` + `NtClose` frees all kernel objects and associated pool allocations.
 
@@ -34,7 +34,7 @@ inline-execute ktm_vault.x64.o 1 <base-guid> <payload>
 Arguments (packed):
 - `short 1` - store mode
 - `binary <16-byte GUID>` - base UOW GUID (rendezvous key)
-- `binary <payload>` - data to store (max 16,384 bytes)
+- `binary <payload>` - data to store (max 16,384 bytes, 64 bytes per chunk)
 
 ### Retrieve (mode 2)
 
@@ -99,17 +99,22 @@ Checks for CRT helper relocations, DFR symbols, and sensitive strings in the bin
 
 ## Supported Windows versions
 
-- Windows 10 version 1607 and later (all builds)
-- Windows 11 (all builds)
-- Windows Server 2016 and later
+| Version | Build | Status |
+|---|---|---|
+| Windows 10 1607+ | All builds | Supported |
+| Windows 11 GA (21H2 - 24H2) | 22000 - 26100 | Supported |
+| Windows 11 Insider Preview | 29728 | Tested |
+| Windows Server 2016+ | All builds | Supported |
 
-KTM is present in all modern Windows builds. The volatile TM creation path (`TRANSACTION_MANAGER_VOLATILE`) has been available since Windows Vista but the BOF targets x64 only.
+KTM is present in all modern Windows builds. On builds 29728+, transactions are created under the default Transaction Manager (the volatile TM path was restricted by the kernel). Transaction handles are intentionally kept open in the host process for persistence. The operator MUST run cleanup (mode 3) before the host process exits.
+
+**Persistence model:** Data is accessible via NtOpenTransaction by GUID as long as the host process (beacon) is running. If the host process exits without cleanup, all stored data is lost (transaction handles are auto-closed, causing kernel-side auto-rollback).
 
 ## OPSEC profile
 
 ### Syscall discipline
 
-All eight NT syscalls are dispatched via indirect syscall with Hell's Hall (combined Hell's Gate + Tartarus Gate) SSN resolution. The `syscall; ret` gadget executes from a legitimate address within ntdll. Return-address spoofing is applied to all calls via `spoof.h`.
+All NT syscalls are dispatched via indirect syscall with Hell's Hall (combined Hell's Gate + Tartarus Gate) SSN resolution. The `syscall; ret` gadget executes from a legitimate address within ntdll. Return-address spoofing is applied to all calls via `spoof.h`.
 
 ### Module and export resolution
 
@@ -187,7 +192,6 @@ Potential custom detection logic that could be authored:
 - **Volatile TM creation frequency:** Processes creating volatile Transaction Manager objects is uncommon outside database/transactional workloads. A detection rule correlating `NtCreateTransactionManager` with `TRANSACTION_MANAGER_VOLATILE` from non-database processes would narrow the field, but requires kernel ETW or a custom minifilter.
 - **High transaction count from a single process:** Creating many transactions with sequential UOW GUIDs in a short window could be a signal, but only with KTM-specific telemetry enabled.
 - **UOW GUID pattern analysis:** The indexed GUID scheme (incrementing Data4[6..7]) produces a recognizable sequential pattern if KTM object enumeration is performed during analysis.
-
 
 ## Disclaimer
 
