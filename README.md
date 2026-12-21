@@ -187,3 +187,12 @@ Potential custom detection logic that could be authored:
 - **Volatile TM creation frequency:** Processes creating volatile Transaction Manager objects is uncommon outside database/transactional workloads. A detection rule correlating `NtCreateTransactionManager` with `TRANSACTION_MANAGER_VOLATILE` from non-database processes would narrow the field, but requires kernel ETW or a custom minifilter.
 - **High transaction count from a single process:** Creating many transactions with sequential UOW GUIDs in a short window could be a signal, but only with KTM-specific telemetry enabled.
 - **UOW GUID pattern analysis:** The indexed GUID scheme (incrementing Data4[6..7]) produces a recognizable sequential pattern if KTM object enumeration is performed during analysis.
+
+
+## Disclaimer
+
+This tool is provided for authorized red-team engagements and security research only. Unauthorized use against systems you do not own or have explicit written permission to test is prohibited. The author assumes no responsibility for misuse or damage caused by this software.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
