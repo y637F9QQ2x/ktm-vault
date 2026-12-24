@@ -6,7 +6,7 @@
   "original_author": "Kazuma Matsumoto",
   "repo_url": "https://github.com/y637F9QQ2x/ktm-vault",
   "help": "KTM transaction properties as volatile data vault",
-  "long_help": "Volatile KTM kernel objects as zero-I/O covert data store with cross-process UOW GUID rendezvous.\n\nModes:\n  1 (store)    - Create volatile TM/RM/Transaction(s), store payload in kernel pool\n  2 (retrieve) - Open transaction(s) by UOW GUID, read Description field\n  3 (cleanup)  - Rollback and close all KTM objects\n\nArguments (packed):\n  short:  mode (1=store, 2=retrieve, 3=cleanup)\n  binary: 16-byte base UOW GUID (rendezvous key)\n  binary: payload data (store mode only, max 16384 bytes)\n\nExamples:\n  ktm-vault 1 <base-guid> <payload>   - store data\n  ktm-vault 2 <base-guid>             - retrieve data\n  ktm-vault 3 <base-guid>             - cleanup objects",
+  "long_help": "Stores and retrieves arbitrary data in volatile KTM kernel objects, using the transaction Description field as a cross-process data channel keyed by UOW GUIDs.\n\nModes:\n  1 (store)    - Create volatile TM/RM/Transaction(s), store payload in kernel pool\n  2 (retrieve) - Open transaction(s) by UOW GUID, read Description field\n  3 (cleanup)  - Rollback and close all KTM objects\n\nArguments (packed):\n  short:  mode (1=store, 2=retrieve, 3=cleanup)\n  binary: 16-byte base UOW GUID (rendezvous key)\n  binary: payload data (store mode only, max 16384 bytes)\n\nExamples:\n  ktm-vault 1 <base-guid> <payload>   - store data\n  ktm-vault 2 <base-guid>             - retrieve data\n  ktm-vault 3 <base-guid>             - cleanup objects",
   "entrypoint": "go",
   "depends_on": "coff-loader",
   "init": "",

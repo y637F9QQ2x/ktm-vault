@@ -1,6 +1,6 @@
 # ktm-vault
 
-Volatile KTM (Kernel Transaction Manager) kernel objects used as a zero-I/O covert data store with cross-process rendezvous via UOW GUIDs.
+ktm-vault stores and retrieves arbitrary data in volatile KTM (Kernel Transaction Manager) kernel objects. The transaction Description field holds the payload in kernel pool memory, and cross-process retrieval uses UOW GUIDs as rendezvous keys, with no file I/O at any step.
 
 ## Primitive chain
 
@@ -16,7 +16,7 @@ This BOF chains five under-documented behaviors in the Windows KTM subsystem to 
 
 5. Cross-process retrieval: `NtOpenTransaction` with `TmHandle=NULL` searches all transaction managers globally by UOW GUID. Two unrelated processes rendezvous via a 16-byte GUID without handle inheritance, named objects, or any traditional IPC mechanism. The receiver calls `NtQueryInformationTransaction(TransactionPropertiesInformation)` to extract the Description. `NtRollbackTransaction` + `NtClose` frees all kernel objects and associated pool allocations.
 
-No process handles, no thread handles, no memory manipulation of remote processes, and no file I/O are involved at any step.
+The entire lifecycle uses only KTM transaction handles and kernel pool memory. The OPSEC tables below list each event type checked.
 
 ## Usage
 
@@ -108,7 +108,7 @@ Checks for CRT helper relocations, DFR symbols, and sensitive strings in the bin
 
 KTM is present in all modern Windows builds. On builds 29728+, transactions are created under the default Transaction Manager (the volatile TM path was restricted by the kernel). Transaction handles are intentionally kept open in the host process for persistence. The operator MUST run cleanup (mode 3) before the host process exits.
 
-**Persistence model:** Data is accessible via NtOpenTransaction by GUID as long as the host process (beacon) is running. If the host process exits without cleanup, all stored data is lost (transaction handles are auto-closed, causing kernel-side auto-rollback).
+Data is accessible via `NtOpenTransaction` by GUID as long as the host process (beacon) is running. If the host process exits without cleanup, all stored data is lost because transaction handles are auto-closed, triggering kernel-side auto-rollback.
 
 ## OPSEC profile
 
@@ -128,7 +128,7 @@ The `.rdata` section contains only terse error codes (`no args`, `no guid`, `no 
 
 ### ETW-TI kernel events generated
 
-**None.** The KTM API surface (`NtCreateTransactionManager`, `NtCreateResourceManager`, `NtCreateTransaction`, `NtSetInformationTransaction`, `NtQueryInformationTransaction`, `NtOpenTransaction`, `NtRollbackTransaction`, `NtClose`) does not trigger any of the monitored ETW-TI event types:
+None. The KTM API surface (`NtCreateTransactionManager`, `NtCreateResourceManager`, `NtCreateTransaction`, `NtSetInformationTransaction`, `NtQueryInformationTransaction`, `NtOpenTransaction`, `NtRollbackTransaction`, `NtClose`) does not trigger any of the monitored ETW-TI event types:
 
 | ETW-TI Event | Triggered | Reason |
 |---|---|---|
@@ -143,7 +143,7 @@ The `.rdata` section contains only terse error codes (`no args`, `no guid`, `no 
 
 ### Minifilter IRPs generated
 
-**None.** The volatile TM is created with `LogFileName=NULL` and `TRANSACTION_MANAGER_VOLATILE`. No CLFS log file is created. No `IRP_MJ_CREATE`, `IRP_MJ_WRITE`, or `IRP_MJ_READ` is issued. The entire data lifecycle exists solely in kernel pool memory.
+None. The volatile TM is created with `LogFileName=NULL` and `TRANSACTION_MANAGER_VOLATILE`. No CLFS log file is created, and no `IRP_MJ_CREATE`, `IRP_MJ_WRITE`, or `IRP_MJ_READ` is issued. The data lifecycle exists in kernel pool memory only.
 
 ### Kernel callbacks triggered
 
@@ -173,15 +173,25 @@ All NT API calls go through indirect syscall dispatch (Hell's Hall + gadget in n
 
 ### Known detection vectors
 
-**KTM-specific ETW provider:** The `Microsoft-Windows-KTM` ETW provider (if enabled) can log transaction creation, rollback, and other KTM lifecycle events. This provider is not commonly enabled by EDR products but is available for targeted investigation.
+#### KTM-specific ETW provider
 
-**Kernel ETW call stack collection:** Elastic's kernel ETW call stack collection (2025-2026) captures the user-mode call stack at the kernel boundary for syscalls. Even with indirect syscall dispatch, the return address originates from ntdll but the deeper frames may reveal non-image-backed memory (the BOF's MEM_PRIVATE heap region). This applies to all BOFs structurally and is not specific to this BOF.
+The `Microsoft-Windows-KTM` ETW provider (if enabled) can log transaction creation, rollback, and other KTM lifecycle events. This provider is not commonly enabled by EDR products but is available for targeted investigation.
 
-**Process Monitor / ETW tracing:** A Process Monitor trace with the "Show advanced events" filter, or a targeted ETW session, can observe the `NtCreateTransactionManager` and related syscalls. This requires active, targeted monitoring.
+#### Kernel ETW call stack collection
 
-**Kernel pool forensics:** Volatility or similar memory forensics tools can enumerate KTM objects in kernel pool. The `KTRANSACTION` objects with their UOW GUIDs and Description fields are visible to kernel memory analysis. This requires post-incident memory acquisition.
+Elastic's kernel ETW call stack collection (2025-2026) captures the user-mode call stack at the kernel boundary for syscalls. Even with indirect syscall dispatch, the return address originates from ntdll but the deeper frames may reveal non-image-backed memory (the BOF's MEM_PRIVATE heap region). This applies to all BOFs structurally and is not specific to this BOF.
 
-**BOF memory provenance:** The BOF code itself runs from MEM_PRIVATE (beacon heap), which is flagged as anomalous by memory scanners (Moneta, Patriot, vmemscan). This is a structural property of all BOFs, not specific to this one.
+#### Process Monitor / ETW tracing
+
+A Process Monitor trace with the "Show advanced events" filter, or a targeted ETW session, can observe the `NtCreateTransactionManager` and related syscalls. This requires active, targeted monitoring.
+
+#### Kernel pool forensics
+
+Volatility or similar memory forensics tools can enumerate KTM objects in kernel pool. The `KTRANSACTION` objects with their UOW GUIDs and Description fields are visible to kernel memory analysis. This requires post-incident memory acquisition.
+
+#### BOF memory provenance
+
+The BOF code itself runs from MEM_PRIVATE (beacon heap), which is flagged as anomalous by memory scanners (Moneta, Patriot, vmemscan). This is a structural property of all BOFs, not specific to this one.
 
 ### Known Sigma rules / detection logic
 
@@ -189,9 +199,17 @@ No known public Sigma rules specifically target KTM object abuse for data storag
 
 Potential custom detection logic that could be authored:
 
-- **Volatile TM creation frequency:** Processes creating volatile Transaction Manager objects is uncommon outside database/transactional workloads. A detection rule correlating `NtCreateTransactionManager` with `TRANSACTION_MANAGER_VOLATILE` from non-database processes would narrow the field, but requires kernel ETW or a custom minifilter.
-- **High transaction count from a single process:** Creating many transactions with sequential UOW GUIDs in a short window could be a signal, but only with KTM-specific telemetry enabled.
-- **UOW GUID pattern analysis:** The indexed GUID scheme (incrementing Data4[6..7]) produces a recognizable sequential pattern if KTM object enumeration is performed during analysis.
+#### Volatile TM creation frequency
+
+Processes that create volatile Transaction Manager objects are uncommon outside database and transactional workloads. A detection rule correlating `NtCreateTransactionManager` with `TRANSACTION_MANAGER_VOLATILE` from non-database processes would narrow the field, but requires kernel ETW or a custom minifilter.
+
+#### High transaction count from a single process
+
+Creating many transactions with sequential UOW GUIDs in a short window could be a signal, but only with KTM-specific telemetry enabled.
+
+#### UOW GUID pattern analysis
+
+The indexed GUID scheme (incrementing Data4[6..7]) produces a recognizable sequential pattern if KTM object enumeration is performed during analysis.
 
 ## Disclaimer
 
